@@ -102,6 +102,12 @@ struct WorldEntity {
     uint32_t    space      = 0;
     // An armed mine (IsMineBase): goes off when anyone comes near.
     bool        mine       = false;
+    // A merchant (merchants.dat): what they deal in, merchants::k* bits.
+    bool        merchant   = false;
+    uint32_t    services   = 0;
+    // A quest giver (givers.dat): the names of the quests they give - for the
+    // log only: the scanner says just the name (the quest's name spoils it).
+    std::vector<std::string> gives;
 };
 
 // Is this base form a MINE - the projectile an armed mine lying in the world
@@ -111,7 +117,8 @@ struct WorldEntity {
 // have both (Fallout3.esm: MineFrag/Pulse/Plasma/BottleCapProjectile).
 // Thrown grenades and bullets are left out. Memory reads only.
 bool IsMineBase(const void* baseForm);
-// The same for a reference (its base form).
+// The same for a reference (its base form) - an ARMED one: a mine the player
+// has disarmed (projectile flags +0xC0 bit 0x200) lies there to be picked up.
 bool IsMineRef(const void* refr);
 // The armed mines within `radius` (3D, game units) of the player, nearest
 // first, in the loaded cells. Memory reads only (any thread).
@@ -286,6 +293,21 @@ std::vector<std::string> CompletedQuestNames();
 // target of on the list and not done. Named after the thing and the quest.
 // Seats an actor is sitting at are left out. Nearest first. Plain data reads.
 std::vector<WorldEntity> GetQuestObjects(int radius, int max_results);
+
+// Every merchant of the loaded plugins who is there to trade (merchants.dat):
+// not dead, not switched off. Read from the game's own reference wherever it
+// is (they are all persistent, kept in memory even when far): its name, where
+// it stands now and the place it is in (`space`, always set). No distance
+// cut: the caller decides what is near. The dead test asks the engine, so on
+// the main thread only; elsewhere the scanner's list of the dead is used.
+std::vector<WorldEntity> GetMerchants();
+
+// Every quest giver (givers.dat) who has a quest for the player now: the
+// quest is not on the journal yet (no objective shown, not completed) and the
+// quest their giving line belongs to is running (its dialogue is spoken only
+// then). One entry per character, `gives` naming the quests, read like
+// GetMerchants (live reference, its place in `space`, not dead or off).
+std::vector<WorldEntity> GetQuestGivers();
 
 // The notes and holotapes the player has (PlayerCharacter+0x570, the list the
 // game's GetHasNote walks, 0x00774630): their form ids. Plain reads.

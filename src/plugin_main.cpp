@@ -34,6 +34,8 @@
 #include "f3a/worlddoors.h"
 #include "f3a/questobjs.h"
 #include "f3a/noteseries.h"
+#include "f3a/merchants.h"
+#include "f3a/questgivers.h"
 #include "f3a/itemvalue.h"
 
 namespace tolk = f3a::tolk;
@@ -252,6 +254,8 @@ void OnGameLoaded()
     f3a::worlddoors::Resolve();
     f3a::questobjs::Resolve();
     f3a::noteseries::Resolve();
+    f3a::merchants::Resolve();
+    f3a::questgivers::Resolve();
     f3a::itemvalue::Resolve();
 }
 

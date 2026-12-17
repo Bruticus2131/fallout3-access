@@ -1237,8 +1237,6 @@ es: "Siguiendo: "
 en: "Leveling the view. No target nearby."
 es: "Nivelando la vista. Ningún objetivo cerca."
 
-en: "The crosshair won't take it. Step closer, or use End, which works without aiming."
-es: "El punto de mira no lo coge. Acércate o usa End, que funciona sin apuntar."
 
 en: "Warning, in the line of fire: "
 es: "Atención, en la línea de tiro: "
@@ -1942,11 +1940,7 @@ es: ", armada"
 en: "An armed mine in the way: "
 es: "Una mina armada en el camino: "
 
-en: ". Walk stopped. End disarms it."
-es: ". Caminata detenida. End la desactiva."
 
-en: "I won't teleport to an armed mine. End disarms it."
-es: "No me teletransporto a una mina armada. End la desactiva."
 
 en: " takes you there."
 es: " te lleva allí."
@@ -1959,3 +1953,66 @@ es: "De vuelta en el camino. Recalculo la ruta."
 
 en: "The door is locked: "
 es: "La puerta está cerrada con llave: "
+
+en: "The target is a door, and you're already on its far side"
+es: "El destino es una puerta y ya estás al otro lado"
+
+en: ", disarmed"
+es: ", desactivada"
+
+en: "merchants"
+es: "comerciantes"
+
+en: ", offers: "
+es: ", ofrece: "
+
+en: "weapons"
+es: "armas"
+
+en: "armor"
+es: "armaduras"
+
+en: "alcohol"
+es: "alcohol"
+
+en: "books"
+es: "libros"
+
+en: "food"
+es: "comida"
+
+en: "chems"
+es: "químicos"
+
+en: "stimpaks"
+es: "estimulantes"
+
+en: "misc items"
+es: "objetos varios"
+
+en: "repair"
+es: "reparaciones"
+
+en: "training"
+es: "entrenamiento"
+
+en: "recharging"
+es: "recarga"
+
+en: ". Walk stopped. "
+es: ". Caminata detenida. "
+
+en: " disarms it."
+es: " la desactiva."
+
+en: "I won't teleport to an armed mine. "
+es: "No me teletransporto a una mina armada. "
+
+en: "The crosshair won't take it. Step closer, or use "
+es: "El punto de mira no lo coge. Acércate o usa "
+
+en: ", which works without aiming."
+es: ", que funciona sin apuntar."
+
+en: "quest givers"
+es: "dadores de misiones"

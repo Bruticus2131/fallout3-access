@@ -42,6 +42,10 @@ uint32_t RefSpace(uint32_t refid);
 // A space's display name ("Megatona"), empty when unknown.
 std::string SpaceName(uint32_t space);
 
+// The space a load door (by form id) leads to; 0 when it is not a door of the
+// table (or a travel point).
+uint32_t DoorLeadsTo(uint32_t door);
+
 struct Hop {
     uint32_t    door = 0;       // the door to walk to, in the space we are in
     game::Vec3  pos{};          // where it stands

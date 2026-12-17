@@ -1710,8 +1710,6 @@ ru: "ноября"
 en: "December"
 ru: "декабря"
 
-en: "The crosshair won't take it. Step closer, or use End, which works without aiming."
-ru: "Прицел не наводится на этот объект. Подойдите ближе или нажмите End — он работает без прицеливания."
 
 en: "A door in the way: "
 ru: "Дверь на пути: "
@@ -1926,11 +1924,7 @@ ru: ", на взводе"
 en: "An armed mine in the way: "
 ru: "Взведённая мина на пути: "
 
-en: ". Walk stopped. End disarms it."
-ru: ". Ходьба остановлена. End её обезвредит."
 
-en: "I won't teleport to an armed mine. End disarms it."
-ru: "Не телепортирую к взведённой мине. End её обезвредит."
 
 en: " takes you there."
 ru: " перенесёт вас туда."
@@ -1943,3 +1937,66 @@ ru: "Снова на проходе. Пересчитываю маршрут."
 
 en: "The door is locked: "
 ru: "Дверь заперта: "
+
+en: "The target is a door, and you're already on its far side"
+ru: "Цель — дверь, а вы уже по ту сторону"
+
+en: ", disarmed"
+ru: ", обезврежена"
+
+en: "merchants"
+ru: "торговцы"
+
+en: ", offers: "
+ru: ", предлагает: "
+
+en: "weapons"
+ru: "оружие"
+
+en: "armor"
+ru: "броню"
+
+en: "alcohol"
+ru: "алкоголь"
+
+en: "books"
+ru: "книги"
+
+en: "food"
+ru: "еду"
+
+en: "chems"
+ru: "препараты"
+
+en: "stimpaks"
+ru: "стимуляторы"
+
+en: "misc items"
+ru: "разные вещи"
+
+en: "repair"
+ru: "ремонт"
+
+en: "training"
+ru: "обучение"
+
+en: "recharging"
+ru: "подзарядку"
+
+en: ". Walk stopped. "
+ru: ". Ходьба остановлена. "
+
+en: " disarms it."
+ru: " её обезвредит."
+
+en: "I won't teleport to an armed mine. "
+ru: "Не телепортирую к взведённой мине. "
+
+en: "The crosshair won't take it. Step closer, or use "
+ru: "Прицел не наводится на этот объект. Подойдите ближе или нажмите "
+
+en: ", which works without aiming."
+ru: " — он работает без прицеливания."
+
+en: "quest givers"
+ru: "квестодатели"

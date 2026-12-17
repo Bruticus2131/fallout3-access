@@ -229,6 +229,19 @@ std::string SpaceName(uint32_t space)
     return LiveName(space, it == g_space_of.end() ? std::string() : g_spaces[it->second].name);
 }
 
+uint32_t DoorLeadsTo(uint32_t door)
+{
+    std::lock_guard<std::mutex> lk(g_mutex);
+    ResolveLocked();
+    if (!g_loaded || !door) return 0;
+    for (const Door& d : g_doors) {
+        if (d.id != door) continue;
+        if (d.kind != 0 || d.dest == 0xFFFFFFFFu) return 0;
+        return g_spaces[g_doors[d.dest].space].id;
+    }
+    return 0;
+}
+
 bool NextDoor(uint32_t fromSpace, const game::Vec3& from,
               uint32_t toSpace, const game::Vec3& to, Hop* out,
               const std::vector<uint32_t>* exclude, const AreaFn* area)

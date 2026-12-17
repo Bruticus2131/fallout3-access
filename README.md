@@ -34,13 +34,18 @@ It is a [FOSE](https://fose.silverlock.org) plugin that reads the game's interfa
   reached through the right chain of doors, however far away. Armed mines are
   listed and End disarms them; auto-walk stops in front of one, and walks
   back out the way it came when it gets stuck off the walkable ground. It
-  goes through gates and round furniture the game's map does not know of.
+  goes through gates and round furniture the game's map does not know of,
+  and round the game's invisible walls.
 - **DLCs** — Broken Steel, Point Lookout, The Pitt, Operation: Anchorage and
   Mothership Zeta: walk graphs and doors for their places, and auto-walk leads
   you to the Pitt handcart, the Duchess Gambit and the presidential metro.
 - **Quest objects** — a scanner category with what a running quest waits for:
   the button, the terminal, the item, the spot to walk into, the free seat for
   the G.O.A.T. — worked out from the quests' own scripts.
+- **Merchants and quest givers** — scanner categories with the nearest
+  traders (with what each deals in: weapons, armor, chems, repair...) and the
+  people who have a quest for you that you have not got yet, even in a shop
+  behind its door or the next town down the road.
 - **Audio description** — the opening film in real time, and the scenes and
   people of the Vault 101 prologue, spoken in the gaps between voices.
 - **English, Polish, Russian and Spanish** — the mod speaks the game's
@@ -157,7 +162,7 @@ Explore and travel without sight:
 | Key | Action |
 | --- | --- |
 | Page Up / Page Down | cycle nearby objects (reads "name, distance, clock direction, i of N") |
-| Shift + Page Up / Page Down | change scanner category: all / people / bodies / items / doors / containers / places / quest objects / quests (only those with something in them) |
+| Shift + Page Up / Page Down | change scanner category: all / people / companions / merchants / quest givers / bodies / items / doors / containers / places / quest objects / quests (only those with something in them) |
 | `'` (apostrophe) | turn to face the selected object |
 | Home | centre the view on the selected object (or the nearest actor) and say how far it is; a target in another place: its marker on the door that leads there, with the real distance. During auto-walk Home only says where the walk is going and how far, without turning you |
 | Shift + Home | keep the camera on a moving target until you press it again |
@@ -335,6 +340,8 @@ cmake --build build --config Release
   python tools/generate_world_doors.py --data "<FO3>/Data"
   python tools/generate_quest_objects.py --data "<FO3>/Data"
   python tools/generate_note_series.py --data "<FO3>/Data"
+  python tools/generate_merchants.py --data "<FO3>/Data"
+  python tools/generate_quest_givers.py --data "<FO3>/Data"
   python tools/generate_item_values.py --data "<FO3>/Data"
   ```
   (`TestQAWorld.dat`, a developer test worldspace, is not shipped.)

@@ -12,6 +12,8 @@
 #include "f3a/worlddoors.h"
 #include "f3a/roadnet.h"
 #include "f3a/navmesh.h"
+#include "f3a/merchants.h"
+#include "f3a/questgivers.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -229,8 +231,10 @@ void ScanHostiles() { DoScan(true);  }
 
 // Scanner categories (cycled with Shift+PgUp / Shift+PgDn). g_scan_full holds the
 // full unfiltered scan; g_scan_list is the current category's view.
-enum Category { Cat_All, Cat_Npc, Cat_Companion, Cat_Corpse, Cat_Item, Cat_Door, Cat_Container,
-                Cat_Location, Cat_QuestObj, Cat_Quest, Cat_COUNT };
+// Merchants and quest givers right after the people (user 2026-12-17), then
+// companions.
+enum Category { Cat_All, Cat_Npc, Cat_Merchant, Cat_Giver, Cat_Companion, Cat_Corpse, Cat_Item,
+                Cat_Door, Cat_Container, Cat_Location, Cat_QuestObj, Cat_Quest, Cat_COUNT };
 
 const char* CatName(int c)
 {
@@ -238,6 +242,8 @@ const char* CatName(int c)
     case Cat_All:       return strings::T("wszystko", "all");
     case Cat_Npc:       return strings::T("postacie", "people");
     case Cat_Companion: return strings::T("towarzysze", "companions");
+    case Cat_Merchant:  return strings::T("handlarze", "merchants");
+    case Cat_Giver:     return strings::T("zleceniodawcy", "quest givers");
     case Cat_Corpse:    return strings::T("ciała", "bodies");
     case Cat_Item:      return strings::T("przedmioty", "items");
     case Cat_Door:      return strings::T("drzwi", "doors");
@@ -403,11 +409,118 @@ int ScannerReach()
     return game::PlayerIsInInterior() ? kWholeCell : config::Get().scanner_radius;
 }
 
+// Merchants and quest givers: the nearest, within kPeopleReach units of
+// WALKING - in this place as the crow flies, in another (a shop behind its
+// door, the next town) the way through the doors (the door table's rough
+// length). One in another place is listed like a far note: no reference, its
+// place given, so the line says where and which door the way goes through,
+// and the walk key walks there through the doors. Asked of the door table
+// once per person; kept two seconds, as cycling the categories asks every
+// view.
+constexpr float kPeopleReach = 20000.0f;    // 10000 left DC with nobody (user 2026-12-17)
+
+struct PeopleCache {
+    std::vector<game::WorldEntity> view;
+    DWORD at = 0;
+    const void* cell = nullptr;
+    game::Vec3 pos{};
+    std::string logged;          // the last line logged, to log changes only
+};
+
+std::vector<game::WorldEntity> PeopleView(PeopleCache& c, std::vector<game::WorldEntity> (*get)(),
+                                          const char* what)
+{
+    const DWORD now = GetTickCount();
+    const auto pp = game::GetPlayerPosition();
+    const void* cell = game::GetPlayerCell();
+    if (c.at && now - c.at < 2000 && cell == c.cell &&
+        std::fabs(pp.x - c.pos.x) < 64.0f && std::fabs(pp.y - c.pos.y) < 64.0f)
+        return c.view;
+    c.at = now; c.cell = cell; c.pos = pp;
+    c.view.clear();
+    const uint32_t ps = game::PlayerSpaceId();
+    if (!ps) return c.view;
+    worlddoors::AreaFn area = [](uint32_t sp, const game::Vec3& p) { return roadnet::Area(sp, p); };
+    std::vector<std::pair<float, game::WorldEntity>> found;
+    int listed = 0;
+    float farWalk = -1.0f;
+    std::string farName;
+    for (auto& e : get()) {
+        ++listed;
+        float walk = -1.0f;
+        if (e.space == ps) {
+            const float dx = e.position.x - pp.x, dy = e.position.y - pp.y,
+                        dz = e.position.z - pp.z;
+            walk = std::sqrt(dx * dx + dy * dy + dz * dz);
+        } else if (worlddoors::Loaded()) {
+            worlddoors::Hop hop;
+            if (worlddoors::NextDoor(ps, pp, e.space, e.position, &hop, nullptr, &area))
+                walk = hop.walk;
+            e.refr = nullptr;                 // far: walked to by its place
+        }
+        if (!(walk >= 0.0f && walk <= kPeopleReach)) {             // NaN fails too
+            if (walk > kPeopleReach && (farWalk < 0.0f || walk < farWalk)) {
+                farWalk = walk;
+                farName = e.name;
+            }
+            continue;
+        }
+        found.emplace_back(walk, std::move(e));
+    }
+    std::stable_sort(found.begin(), found.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    // Why a category is missing: the nearest out of reach, in the log.
+    char line[200];
+    if (!found.empty())
+        std::snprintf(line, sizeof(line), "%d of %d within reach, nearest '%s' %.0f units",
+                      (int)found.size(), listed, found[0].second.name.c_str(), found[0].first);
+    else if (farWalk > 0.0f)
+        std::snprintf(line, sizeof(line), "none of %d within reach, nearest '%s' %.0f units",
+                      listed, farName.c_str(), farWalk);
+    else
+        std::snprintf(line, sizeof(line), "none of %d with a way there", listed);
+    if (c.logged != line) {
+        c.logged = line;
+        F3A_INFO("%ss: %s (space %08X)", what, line, (unsigned)ps);
+    }
+    for (auto& f : found) {
+        if ((int)c.view.size() >= kViewMax) break;
+        F3A_DEBUG("%s '%s' %08X: %.0f units of walking", what, f.second.name.c_str(),
+                  (unsigned)f.second.form_id, f.first);
+        c.view.push_back(std::move(f.second));
+    }
+    return c.view;
+}
+
+std::vector<game::WorldEntity> MerchantView()
+{
+    static PeopleCache s_cache;
+    return PeopleView(s_cache, &game::GetMerchants, "Merchant");
+}
+
+std::vector<game::WorldEntity> GiverView()
+{
+    static PeopleCache s_cache;
+    return PeopleView(s_cache, &game::GetQuestGivers, "Quest giver");
+}
+
+
+// What a merchant offers, after the name: ", oferuje: broń, pancerze, naprawę".
+std::string MerchantDesc(const game::WorldEntity& e)
+{
+    if (!e.merchant) return {};
+    const std::string what = merchants::OfferText(e.services);
+    if (what.empty()) return {};
+    return strings::T(", oferuje: ", ", offers: ") + what;
+}
+
 // The list a category shows, from the current scan. Shared by the browse view
 // and by the question "is anything in it at all", so the two can never differ.
 std::vector<game::WorldEntity> CategoryView(int cat)
 {
     std::vector<game::WorldEntity> v;
+    if (cat == Cat_Merchant) return MerchantView();
+    if (cat == Cat_Giver) return GiverView();
     if (cat == Cat_Location) {
         // Places come from the worldspace's map markers, as far as the compass
         // shows them (the FNV mod's range).
@@ -520,7 +633,8 @@ void AnnounceCurrent()
     // Known from the game data only (a note of a series, far off) and in
     // another place: that place and the door the way goes through.
     if (!e.refr && e.space && e.space != game::PlayerSpaceId()) {
-        tolk::Speak(SpaceLine(e.name, e.space, e.position) + ", " + idx, tolk::Priority::Ui, true);
+        tolk::Speak(SpaceLine(e.name + MerchantDesc(e), e.space, e.position) + ", " + idx,
+                    tolk::Priority::Ui, true);
         return;
     }
     if (e.refr && !game::TargetSharesPlayerSpace(e.refr)) {
@@ -537,7 +651,7 @@ void AnnounceCurrent()
     auto pos  = game::GetPlayerPosition();
     float yaw = game::GetPlayerYaw();
     auto b    = game::ComputeBearing(pos, yaw, e.position);
-    std::string line = e.name + LockDesc(e) + BodyDesc(e) + DoorDesc(e) + ", " +
+    std::string line = e.name + LockDesc(e) + BodyDesc(e) + DoorDesc(e) + MerchantDesc(e) + ", " +
                        DistanceText(e, b) + ", " +
                        strings::ClockDirection(b.relative_yaw) + ", " + idx;
     tolk::Speak(line, tolk::Priority::Ui, true);
@@ -570,7 +684,8 @@ void CategoryStep(int dir)
         int c = ((from + dir * i) % Cat_COUNT + Cat_COUNT) % Cat_COUNT;
         int n = 0;
         if (c == Cat_Quest)         n = (int)game::GetActiveQuests(/*trackedOnly*/true).size();
-        else if (c == Cat_Location || c == Cat_QuestObj) n = (int)CategoryView(c).size();
+        else if (c == Cat_Location || c == Cat_QuestObj || c == Cat_Merchant || c == Cat_Giver)
+            n = (int)CategoryView(c).size();
         else for (const auto& e : g_scan_full) if (PassesCategory(e, c)) ++n;   // all, not the view's cap
         if (n <= 0) continue;
         g_category = c;
@@ -1641,8 +1756,10 @@ void TeleportKey()
         // that set it off.
         if (tr && game::IsMineRef(tr)) {
             F3A_INFO("Teleport: %08X is an armed mine - refused", tid);
-            tolk::Speak(strings::T("Nie teleportuję do uzbrojonej miny. End ją rozbroi.",
-                                   "I won't teleport to an armed mine. End disarms it."),
+            tolk::Speak(strings::T("Nie teleportuję do uzbrojonej miny. ",
+                                   "I won't teleport to an armed mine. ") +
+                            hotkeys::KeyText(config::Get().hotkeys.activate_target) +
+                            strings::T(" ją rozbroi.", " disarms it."),
                         tolk::Priority::System, true);
             return;
         }
@@ -1817,10 +1934,10 @@ void Tick(float)
     // Home could not get the crosshair onto the thing: said, with the key that
     // uses it anyway (End activates without aiming).
     if (poll::TakeHomeMissed())
-        tolk::Speak(strings::T("Celownik nie łapie tego obiektu. Podejdź bliżej albo użyj End, "
-                               "które działa bez celowania.",
-                               "The crosshair won't take it. Step closer, or use End, which "
-                               "works without aiming."),
+        tolk::Speak(strings::T("Celownik nie łapie tego obiektu. Podejdź bliżej albo użyj klawisza ",
+                               "The crosshair won't take it. Step closer, or use ") +
+                        hotkeys::KeyText(config::Get().hotkeys.activate_target) +
+                        strings::T(", który działa bez celowania.", ", which works without aiming."),
                     tolk::Priority::Ui, false);
     {
         // Someone who is not an enemy stepped between the aim and its target.

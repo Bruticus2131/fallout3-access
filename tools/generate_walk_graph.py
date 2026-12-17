@@ -87,6 +87,13 @@ ROAD_Z = 256.0        # ...within this height of the node
 MIN_COMPONENT = 3     # smaller islands are dropped
 FLAG_ROAD, FLAG_WATER_NODE = 1, 2
 TRI_WATER = 0x200
+COLLISION_MARKER = 0x21   # the engine's CollisionMarker: an invisible wall
+# Havok layers (XTRI) of a marker that stop a walker: static, anim static,
+# transparent, terrain, ground, actor zone, transparent small (+anim), invisible
+# wall, char controller, collision box. None given = the marker's own (blocks).
+WALL_LAYERS = {1, 2, 3, 13, 17, 22, 26, 27, 28, 30, 32}
+BODY = 100.0              # a wall whose bottom is this far above the ground still stops a walker
+STEP = 40.0               # ...and one whose top is less than this above the feet is stepped on
 
 
 def load_navmeshes(buf, ws_filter, deleted=None):
@@ -142,6 +149,158 @@ def load_navmeshes(buf, ws_filter, deleted=None):
     return out
 
 
+def load_blockers(buf, ws_filter, remap=None):
+    """Invisible walls: CollisionMarker references (base 0x21) with an XPRM
+    primitive. The navmesh often runs straight through them - a rubble ramp
+    south of the Galaxy News Radio plaza is walled off by box 0007711C, and
+    the way on is a car tunnel - so a walk planned on the navmesh alone
+    walks into the wall and stays there.
+
+    {ws: {ref id: blocker, or None when this plugin deletes or disables the
+    reference}}; blocker = (kind, x, y, z, rot_z, hx, hy, hz) with kind 1 box,
+    2 sphere (radius hx), 3 plane (a box hy thick); the half sizes are scaled.
+    XPRM (FO3 1.7, 32 bytes): 3 floats half size, 3 floats colour, float,
+    uint32 kind. `remap` turns the plugin's form ids into the merged ones.
+    Left out: a wall with an enable parent or a persistent one (there or not
+    by quest progress - unknown here), tilted ones, and layers that do not
+    stop a walker."""
+    out = defaultdict(dict)
+    cur = None
+    walker = rn.walk_records(buf, rn.HEADER_SIZE, len(buf))
+    item = rn.advance(walker)
+    while item is not None:
+        if item[0] == 'GRUP':
+            if item[2] == 1:
+                ws = struct.unpack('<I', item[1])[0]
+                if ws not in ws_filter:
+                    item = rn.advance(walker, skip=True)
+                    continue
+                cur = ws
+            item = rn.advance(walker)
+            continue
+        _, rec_type, flags, fid, off, size, stack = item
+        item = rn.advance(walker)
+        if cur is None or not stack or stack[0][1] != 1 or rec_type != b'REFR':
+            continue
+        key = remap(fid) if remap else fid
+        if key is None:
+            continue
+        if flags & 0x20:                       # deleted
+            out[cur][key] = None
+            continue
+        data = rn.record_data(buf, off, size, flags)
+        if data is None:
+            continue
+        base = prim = pos = None
+        scale = 1.0
+        layer = None
+        parent = False
+        for st, sd in rn.read_subrecords(data):
+            if st == b'NAME' and len(sd) >= 4:
+                base = struct.unpack_from('<I', sd)[0]
+                if base & 0xFFFFFF != COLLISION_MARKER or base >> 24 != 0:
+                    break
+            elif st == b'XPRM' and len(sd) >= 32:
+                prim = struct.unpack_from('<3f', sd) + (struct.unpack_from('<I', sd, 28)[0],)
+            elif st == b'DATA' and len(sd) >= 24:
+                pos = struct.unpack_from('<6f', sd)
+            elif st == b'XSCL' and len(sd) >= 4:
+                scale = struct.unpack_from('<f', sd)[0]
+            elif st == b'XTRI' and len(sd) >= 4:
+                layer = struct.unpack_from('<I', sd)[0]
+            elif st == b'XESP':
+                parent = True
+        if base is None or base & 0xFFFFFF != COLLISION_MARKER or base >> 24 != 0:
+            continue
+        if flags & 0xC00 or parent or (layer is not None and layer not in WALL_LAYERS):
+            # disabled at the start, persistent (a script can switch it on and
+            # off: the Statesman roof's 000AB533), by quest progress, or no wall
+            out[cur][key] = None
+            continue
+        if prim is None or pos is None:
+            continue
+        hx, hy, hz, kind = prim
+        x, y, z, rx, ry, rz = pos
+        vals = (x, y, z, rz, hx, hy, hz, scale)
+        if not all(math.isfinite(v) for v in vals) or not (0.01 < scale < 100):
+            continue
+        if abs(rx) > 0.05 or abs(ry) > 0.05:   # tilted: not a wall to walk into
+            continue
+        if kind == 3:
+            hy = max(hy, 1.0)
+        if kind not in (1, 2, 3) or min(hx, hz) <= 1.0 or hy <= 0.0 or \
+                (x == 0.0 and y == 0.0 and z == 0.0):
+            continue                           # degenerate or never placed
+        out[cur][key] = (kind, x, y, z, rz, hx * scale, hy * scale, hz * scale)
+    return out
+
+
+def blocked_pairs(blockers, px, py, pz, a, b):
+    """Which segments piece a -> piece b (the pieces' middles, at the feet)
+    pass through a blocker. Boolean array over the pairs."""
+    hit = np.zeros(len(a), dtype=bool)
+    if not blockers or not len(a):
+        return hit
+    mx = np.floor((px[a] + px[b]) * 0.5 / GRID).astype(np.int64)
+    my = np.floor((py[a] + py[b]) * 0.5 / GRID).astype(np.int64)
+    off = 1 << 20
+    cell = (mx + off) * (1 << 22) + (my + off)
+    order = np.argsort(cell, kind='stable')
+    sorted_cells = cell[order]
+    reach = 2 * GRID                           # a pair is at most ~2 squares long
+    for kind, x, y, z, rz, hx, hy, hz in blockers:
+        r = math.hypot(hx, hy) + reach
+        sel = []
+        for gx in range(int(math.floor((x - r) / GRID)), int(math.floor((x + r) / GRID)) + 1):
+            k0 = (gx + off) * (1 << 22) + (int(math.floor((y - r) / GRID)) + off)
+            k1 = (gx + off) * (1 << 22) + (int(math.floor((y + r) / GRID)) + off)
+            lo = np.searchsorted(sorted_cells, k0, 'left')
+            hi = np.searchsorted(sorted_cells, k1, 'right')
+            if hi > lo:
+                sel.append(order[lo:hi])
+        if not sel:
+            continue
+        idx = np.concatenate(sel)
+        ax, ay, az = px[a[idx]] - x, py[a[idx]] - y, pz[a[idx]] - z
+        bx, by, bz = px[b[idx]] - x, py[b[idx]] - y, pz[b[idx]] - z
+        if kind == 2:
+            # the body above a step as a sphere around its middle
+            half = (BODY - STEP) * 0.5
+            az = az + STEP + half
+            bz = bz + STEP + half
+            dx, dy, dz = bx - ax, by - ay, bz - az
+            ll = dx * dx + dy * dy + dz * dz
+            t = np.clip(-(ax * dx + ay * dy + az * dz) / np.maximum(ll, 1e-9), 0.0, 1.0)
+            cx, cy, cz = ax + t * dx, ay + t * dy, az + t * dz
+            inside = cx * cx + cy * cy + cz * cz < (hx + half) ** 2
+        else:
+            # rotation z is clockwise: the box's own x axis is (cos, -sin) in the world
+            c, s = math.cos(rz), math.sin(rz)
+            lax, lay = ax * c - ay * s, ax * s + ay * c
+            lbx, lby = bx * c - by * s, bx * s + by * c
+            t0 = np.zeros(len(idx))
+            t1 = np.ones(len(idx))
+            ok = np.ones(len(idx), dtype=bool)
+            # a body standing on the segment, from a step above the feet to BODY:
+            # feet from BODY under the box's bottom to STEP under its top (a
+            # flat box the navmesh lies on is a floor, not a wall)
+            for p, q, lo_, hi_ in ((lax, lbx, -hx, hx), (lay, lby, -hy, hy),
+                                   (az, bz, -hz - BODY, hz - STEP)):
+                d = q - p
+                flat = np.abs(d) < 1e-9
+                ok &= ~(flat & ((p < lo_) | (p > hi_)))
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    u0 = (lo_ - p) / d
+                    u1 = (hi_ - p) / d
+                ua_ = np.where(flat, -np.inf, np.minimum(u0, u1))
+                ub_ = np.where(flat, np.inf, np.maximum(u0, u1))
+                t0 = np.maximum(t0, ua_)
+                t1 = np.minimum(t1, ub_)
+            inside = ok & (t0 <= t1)
+        hit[idx[inside]] = True
+    return hit
+
+
 def barycentrics(n):
     if n == 1:
         return np.array([[1 / 3, 1 / 3, 1 / 3]])
@@ -156,7 +315,7 @@ def barycentrics(n):
     return np.array(w)
 
 
-def build(navms, road_samples, verbose=False):
+def build(navms, road_samples, verbose=False, blockers=()):
     t0 = time.time()
     # --- global triangles -------------------------------------------------------
     base = {}
@@ -268,6 +427,19 @@ def build(navms, road_samples, verbose=False):
     ua = np.concatenate(ua); ub = np.concatenate(ub)
     la = np.concatenate([x for x in la if len(x)] or [np.zeros(0, np.int64)])
     lb = np.concatenate([x for x in lb if len(x)] or [np.zeros(0, np.int64)])
+    # --- invisible walls: no join or link through them --------------------------
+    if blockers:
+        pc = np.bincount(piece_of_sample, minlength=npieces).astype(np.float64)
+        px = np.bincount(piece_of_sample, sx, npieces) / pc
+        py = np.bincount(piece_of_sample, sy, npieces) / pc
+        pz = np.bincount(piece_of_sample, sz, npieces) / pc
+        cu = blocked_pairs(blockers, px, py, pz, ua, ub)
+        cl = blocked_pairs(blockers, px, py, pz, la, lb)
+        ua, ub = ua[~cu], ub[~cu]
+        la, lb = la[~cl], lb[~cl]
+        if verbose:
+            print(f"  {len(blockers)} invisible walls cut {int(cu.sum())} joins and "
+                  f"{int(cl.sum())} links [{time.time() - t0:.1f}s]")
     g = coo_matrix((np.ones(len(ua)), (ua, ub)), shape=(npieces, npieces))
     nnodes, node_of_piece = connected_components(g, directed=False)
     node_of_piece = node_of_piece.astype(np.int64)
@@ -486,6 +658,7 @@ def main():
     print(f"ESM {esm_path}: {len(wanted)} worldspace(s)")
     info, buf = rn.parse_worldspaces(esm, wanted, road_formids, road_mesh_bases)
     navms = load_navmeshes(buf, wanted)
+    walls = load_blockers(buf, wanted)
     overlays, tags = [], {}
     for i, p in enumerate(args.overlay):
         ov = Overlay(p, 0x80 + i, module, dict(tags), (road_formids, road_mesh_bases))
@@ -501,10 +674,12 @@ def main():
         road_pos = set(info[ws]['road_positions'])
         meshes = list(info[ws]['meshes'])
         recs = {navm_fid(buf, r): (buf, r) for r in info[ws]['navm']}
+        wall = dict(walls.get(ws, {}))
         used = []
         for ov in overlays:
             if ov.buf is None:
                 continue
+            wall.update(load_blockers(ov.buf, {ws}, ov.remap).get(ws, {}))
             gone = set()
             got = load_navmeshes(ov.buf, {ws}, gone).get(ws, [])
             if not got and not gone:
@@ -543,7 +718,8 @@ def main():
             by_buf[id(bb)].append((bb, r))
         for lst in by_buf.values():
             road += rn.parse_navm_road_triangles(lst[0][0], [r for _, r in lst], index)
-        nodes, edges, flags = build(list(final.values()), road, args.verbose)
+        nodes, edges, flags = build(list(final.values()), road, args.verbose,
+                                    [w for w in wall.values() if w])
         if len(nodes) < args.min_nodes:
             print(f"  skipped: {len(nodes)} nodes")
             continue

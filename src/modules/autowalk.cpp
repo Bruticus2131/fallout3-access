@@ -18,6 +18,8 @@
 #include "f3a/worlddoors.h"
 #include "f3a/questobjs.h"
 #include "f3a/noteseries.h"
+#include "f3a/merchants.h"
+#include "f3a/questgivers.h"
 #include "f3a/itemvalue.h"
 #include "f3a/menu_dispatch.h"
 #include "f3a/hotkeys.h"
@@ -27,6 +29,7 @@
 #include "f3a/logger.h"
 
 #include <windows.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -861,6 +864,31 @@ bool TargetHere()
         return false;
     }
     return here;
+}
+
+// The target is in this place, but on a part of it reached only through
+// doors. The game's own route must not be asked then: it runs through the
+// invisible walls that cut the part off (the Galaxy News Radio plaza's rubble
+// ramp, box 0007711C) and says it reaches the target - the walk went to the
+// wall and stuck there (2026-12-06).
+bool SplitFromTarget()
+{
+    uint32_t ps = game::PlayerSpaceId();
+    if (!ps || game::PlayerIsInInterior()) return false;
+    bool here = g_target_refr ? game::TargetSharesPlayerSpace(g_target_refr)
+                              : ps == TargetSpace();
+    return here && DifferentAreas(game::GetPlayerPosition(), g_target_pos) && DoorChainHere();
+}
+
+// The target is a load door and the walk came in from its far side, through
+// another entrance of the place it leads to (the Dupont Circle metro gate,
+// with the walk come into the station through the car tunnel): the walk is
+// done - going out through it only to stand in front of it would lead back in.
+bool ThroughTargetDoor()
+{
+    if (g_far_door || g_precise || !g_target_form) return false;
+    const uint32_t to = worlddoors::DoorLeadsTo(g_target_form);
+    return to != 0 && to == game::PlayerSpaceId();
 }
 
 worlddoors::AreaFn MakeAreaFn()
@@ -2860,6 +2888,11 @@ bool CrossNextHop()
     g_cross_door_refr = nullptr;
     g_waypoints.clear(); g_wp_index = 0; g_have_path = false;
     g_route_engine = false; g_route_partial = false;
+    if (SplitFromTarget()) {
+        F3A_INFO("autowalk: the target is on a part of this place behind walls - "
+                 "the door table chooses the way, not the game's route");
+        return CrossPickDoorOurselves();
+    }
     if (g_target_refr && g_target_form &&
         RequestEngineRouteTo(g_target_refr, g_target_form, g_target_pos, kArriveDist)) {
         g_cross_engine = true;
@@ -2995,6 +3028,19 @@ void TickCross(float dt)
         g_cross_settle += dt;
         if (g_cross_settle < kCrossSettle) return;
         g_cross_wait = 0.0f;
+
+        if (ThroughTargetDoor()) {
+            const uint32_t ps = game::PlayerSpaceId();
+            std::string place = worlddoors::SpaceName(ps);
+            F3A_INFO("autowalk: in %08X, where the target door %08X leads - the walk ends here",
+                     (unsigned)ps, (unsigned)g_target_form);
+            std::string say = strings::T("Cel to drzwi, a jesteś już po ich drugiej stronie",
+                                         "The target is a door, and you're already on its far side");
+            if (!place.empty()) say += ": " + place;
+            say += ".";
+            StopWalking(say.c_str());
+            return;
+        }
 
         // Far side: are we finally in the target's coordinate frame? With a
         // reference we compare spaces; without one (quest markers often have no
@@ -3929,6 +3975,19 @@ bool MineCheck()
     if (sp != g_mine_space) { g_mine_avoid.clear(); g_mine_space = sp; }
     std::vector<game::WorldEntity> mines;
     game::FindArmedMines(900.0f, &mines);
+    {
+        // A mine disarmed since it was seen: no longer one the route passes.
+        const auto p0 = game::GetPlayerPosition();
+        g_mine_avoid.erase(std::remove_if(g_mine_avoid.begin(), g_mine_avoid.end(),
+            [&](const game::Vec3& a) {
+                const float dx = a.x - p0.x, dy = a.y - p0.y, dz = a.z - p0.z;
+                if (!(dx * dx + dy * dy + dz * dz < 850.0f * 850.0f)) return false;
+                for (const auto& m : mines)
+                    if (std::fabs(a.x - m.position.x) < 16.0f && std::fabs(a.y - m.position.y) < 16.0f)
+                        return false;
+                return true;
+            }), g_mine_avoid.end());
+    }
     if (mines.empty()) return false;
     for (const auto& m : mines) {
         bool known = false;
@@ -3949,7 +4008,9 @@ bool MineCheck()
         const std::string say =
             strings::T("Uzbrojona mina na drodze: ", "An armed mine in the way: ") + m.name + ", " +
             strings::FormatDistance(b.distance) + ", " + strings::ClockDirection(b.relative_yaw) +
-            strings::T(". Chodzenie zatrzymane. End ją rozbroi.", ". Walk stopped. End disarms it.");
+            strings::T(". Chodzenie zatrzymane. ", ". Walk stopped. ") +
+            hotkeys::KeyText(config::Get().hotkeys.activate_target) +
+            strings::T(" ją rozbroi.", " disarms it.");
         F3A_INFO("autowalk: armed mine %08X %.0f units off, the route passes it - stopping",
                  (unsigned)m.form_id, d);
         StopWalking(say.c_str());
@@ -4625,6 +4686,8 @@ void Init()
         worlddoors::Load(dir + L"\\doors.dat");
         questobjs::Load(dir + L"\\questobjs.dat");     // for the scanner's quest objects
         noteseries::Load(dir + L"\\notes.dat");        // ...and the notes of a series still to find
+        merchants::Load(dir + L"\\merchants.dat");     // for the scanner's merchants
+        questgivers::Load(dir + L"\\givers.dat");      // ...and quest givers
         itemvalue::Load(dir + L"\\items.dat");         // which finds exploration names
     }
     F3A_INFO("AutoWalk module ready.");

@@ -14,6 +14,8 @@
 #include "f3a/polling_loop.h"
 #include "f3a/questobjs.h"
 #include "f3a/noteseries.h"
+#include "f3a/merchants.h"
+#include "f3a/questgivers.h"
 #include "f3a/settings_menu.h"
 #include "f3a/engine_hooks.h"
 
@@ -135,6 +137,44 @@ std::string GetCurrentLocationName()
 
 UInt8* TrackedObjective();   // below, after the quest helpers
 
+namespace {
+// The objective's target the game shows (Target*: +0x04 conditions, +0x0C
+// the ref, +0x14/+0x18 teleport links). An objective can have several
+// targets, each with conditions - MQ02's "Find the Museum of Technology" has
+// one for the GNR studio, two for other interiors, one (the gate 0001B89D)
+// for Dupont Circle and one for anywhere else - and the mod took the first,
+// so on Dupont Circle the marker led back into the GNR studio (2026-12-06).
+// The game keeps the targets whose conditions pass in the player's quest
+// target list (PlayerCharacter+0x620, a tList of Target*, built for the
+// tracked quest by 0x0076CF30 -> 0x0055E1B0 -> 0x00547A40, which evaluates
+// each target's conditions): the first of the objective's targets found
+// there. None there (another quest's objective, or all its conditions
+// failing): the first target, as before.
+UInt8* ObjectiveTarget(UInt8* obj)
+{
+    struct Node { UInt8* item; Node* next; };
+    if (!obj || IsBadReadPtr(obj + 0x14, sizeof(Node))) return nullptr;
+    const Node* mine = reinterpret_cast<const Node*>(obj + 0x14);
+    UInt8* first = mine->item;
+    auto* p = reinterpret_cast<UInt8*>(rt::Player());
+    if (!p || IsBadReadPtr(p + 0x620, sizeof(Node))) return first;
+    const Node* shown = reinterpret_cast<const Node*>(p + 0x620);
+    for (int i = 0; shown && i < 64; ++i) {
+        if (IsBadReadPtr(shown, sizeof(Node))) break;
+        UInt8* t = shown->item;
+        shown = shown->next;
+        if (!t) continue;
+        const Node* n = mine;
+        for (int k = 0; n && k < 32; ++k) {
+            if (IsBadReadPtr(n, sizeof(Node))) break;
+            if (n->item == t) return t;
+            n = n->next;
+        }
+    }
+    return first;
+}
+} // namespace
+
 QuestTarget GetCurrentQuestTarget()
 {
     QuestTarget t{};
@@ -149,13 +189,13 @@ QuestTarget GetCurrentQuestTarget()
     t.position = { 0.0f, 0.0f, 0.0f };
     t.valid    = true;
 
-    // Target marker (decoded from live dumps): objective + 0x14 -> Target*,
-    // Target + 0x0C -> TESObjectREFR* -> world position at posX/Y/Z (0x2C).
-    // The compass arrow points to this reference. Guarded; if anything looks
-    // off we leave position {0,0,0} and the caller reads text only.
-    if (IsBadReadPtr(obj + 0x14, 4)) return t;
-    UInt8* target = *reinterpret_cast<UInt8**>(obj + 0x14);
-    if (IsBadReadPtr(target, 0x10)) return t;
+    // Target marker (decoded from live dumps): the objective's target the game
+    // shows (ObjectiveTarget), Target + 0x0C -> TESObjectREFR* -> world
+    // position at posX/Y/Z (0x2C). The compass arrow points to this
+    // reference. Guarded; if anything looks off we leave position {0,0,0} and
+    // the caller reads text only.
+    UInt8* target = ObjectiveTarget(obj);
+    if (!target || IsBadReadPtr(target, 0x10)) return t;
     auto* refr = *reinterpret_cast<TESObjectREFR**>(target + 0x0C);
     if (IsBadReadPtr(refr, 0x38)) return t;
     if (refr->baseForm == nullptr) return t;
@@ -169,17 +209,17 @@ QuestTarget GetCurrentQuestTarget()
 }
 
 namespace {
-// objective + 0x14 -> Target* -> + 0x0C -> TESObjectREFR* -> world pos. Also
-// hands back the target reference (for cell-aware MoveTo teleport) and its refID.
+// The objective's shown target (ObjectiveTarget) -> + 0x0C -> TESObjectREFR*
+// -> world pos. Also hands back the target reference (for cell-aware MoveTo
+// teleport) and its refID.
 bool ObjectiveMarkerPos(UInt8* obj, Vec3& out,
                         const void** out_refr = nullptr,
                         uint32_t* out_id = nullptr)
 {
     if (out_refr) *out_refr = nullptr;
     if (out_id)   *out_id   = 0;
-    if (IsBadReadPtr(obj + 0x14, 4)) return false;
-    UInt8* target = *reinterpret_cast<UInt8**>(obj + 0x14);
-    if (IsBadReadPtr(target, 0x10)) return false;
+    UInt8* target = ObjectiveTarget(obj);
+    if (!target || IsBadReadPtr(target, 0x10)) return false;
     auto* refr = *reinterpret_cast<TESObjectREFR**>(target + 0x0C);
     if (IsBadReadPtr(refr, 0x38)) return false;
     if (!refr->baseForm) return false;
@@ -854,6 +894,31 @@ int ItemCountIn(const TESObjectREFR* r, UInt32 contOff, uint32_t formId)
     return n < 0 ? 0 : static_cast<int>(n);
 }
 
+// A mine the player has disarmed: it lies there to be picked up and goes off
+// no more. The game sets bit 0x200 of the projectile's flags (+0xC0) when it
+// is disarmed (0x007C9348, next to the iMineDisarmExperience reward) and the
+// crosshair prompt reads the bit to say "Disarm Mine" or not (0x0064B2A9).
+// Before this the scanner still called a disarmed mine armed, and a walk past
+// it stopped for it (log 2026-12-06 07:51).
+bool ProjectileDisarmed(const TESObjectREFR* r)
+{
+    auto* b = reinterpret_cast<const UInt8*>(r);
+    if (!Readable(b, 0xC4)) return false;
+    const UInt32 flags = *reinterpret_cast<const UInt32*>(b + 0xC0);
+    const bool off = (flags & 0x200) != 0;
+    if (off) {
+        static std::mutex s_mx;
+        static std::vector<UInt32> s_seen;
+        std::lock_guard<std::mutex> lk(s_mx);
+        if (s_seen.size() < 32 &&
+            std::find(s_seen.begin(), s_seen.end(), r->refID) == s_seen.end()) {
+            s_seen.push_back(r->refID);
+            F3A_INFO("Mine %08X is disarmed (projectile flags %08X)", r->refID, flags);
+        }
+    }
+    return off;
+}
+
 // Scan one cell's reference list into `out`.
 void ScanCellRefs(TESObjectCELL* cell, const Vec3& pp, float r2,
                   const void* selfRef, bool actors_only,
@@ -879,11 +944,14 @@ void ScanCellRefs(TESObjectCELL* cell, const Vec3& pp, float r2,
         if (!(dx * dx + dy * dy <= r2)) continue;   // NaN fails too
 
         const char* nm = BaseFormName(base);
-        const bool mine = base->typeID == kFormType_Projectile && nm;   // only mines get a name
+        const bool mineBase = base->typeID == kFormType_Projectile && nm;   // only mines get a name
+        const bool disarmed = mineBase && ProjectileDisarmed(r);
+        const bool mine = mineBase && !disarmed;
         std::string label;
         if (nm) {
             label = GameStrToUtf8(nm);
             if (mine) label += strings::T(", uzbrojona", ", armed");
+            else if (disarmed) label += strings::T(", rozbrojona", ", disarmed");
         } else if (kind == WorldEntity::Kind::Door) {
             label = strings::T("Drzwi", "Door");       // unnamed load doors = metro entrances
         } else if (kind == WorldEntity::Kind::Container) {
@@ -1001,7 +1069,7 @@ bool IsMineBase(const void* baseForm)
 bool IsMineRef(const void* refr)
 {
     auto* r = reinterpret_cast<const TESObjectREFR*>(refr);
-    return Readable(r, 0x40) && IsMineBase(r->baseForm);
+    return Readable(r, 0x40) && IsMineBase(r->baseForm) && !ProjectileDisarmed(r);
 }
 
 // Is this reference an actor that is fighting the PLAYER?
@@ -1206,7 +1274,8 @@ void FindArmedMines(float radius, std::vector<WorldEntity>* out)
             node = node->next;
             if (!r || !Readable(r, 0x40) || (r->flags & 0x820)) continue;   // gone off / taken
             TESForm* base = r->baseForm;
-            if (!Readable(base, 0x08) || base->typeID != kFormType_Projectile || !IsMineBase(base))
+            if (!Readable(base, 0x08) || base->typeID != kFormType_Projectile || !IsMineBase(base) ||
+                ProjectileDisarmed(r))
                 continue;
             const float dx = r->posX - pp.x, dy = r->posY - pp.y, dz = r->posZ - pp.z;
             if (!(dx * dx + dy * dy + dz * dz <= r2)) continue;     // NaN fails too
@@ -1418,9 +1487,11 @@ std::vector<WorldEntity> ScriptQuestObjects(int radius, int max_results)
                 if (relevant(e, &qs)) { use = &e; break; }
             if (!use || !qs) continue;
             std::string label;
-            const bool mine = IsMineBase(base);
+            const bool disarmed = IsMineBase(base) && ProjectileDisarmed(r);
+            const bool mine = IsMineBase(base) && !disarmed;
             if (const char* nm = BaseFormName(base)) label = GameStrToUtf8(nm);
             if (mine && !label.empty()) label += strings::T(", uzbrojona", ", armed");
+            if (disarmed && !label.empty()) label += strings::T(", rozbrojona", ", disarmed");
             if (label.empty()) {
                 label = (use->kind == questobjs::kTrigger || use->kind == questobjs::kMarker)
                             ? strings::T("Miejsce zadania", "Quest spot")
@@ -2122,9 +2193,8 @@ std::vector<WorldEntity> GetShootingTargets(int radius)
     auto* p = rt::Player();
     UInt8* obj = TrackedObjective();
     if (!p || !obj || !p->parentCell) return out;
-    if (IsBadReadPtr(obj + 0x14, 4)) return out;
-    UInt8* target = *reinterpret_cast<UInt8**>(obj + 0x14);
-    if (IsBadReadPtr(target, 0x10)) return out;
+    UInt8* target = ObjectiveTarget(obj);
+    if (!target || IsBadReadPtr(target, 0x10)) return out;
     auto* mref = *reinterpret_cast<TESObjectREFR**>(target + 0x0C);
     if (!Readable(mref, 0x40)) return out;
     TESForm* mbase = mref->baseForm;
@@ -6097,6 +6167,109 @@ uint32_t CellSpaceId(TESObjectCELL* c)
     return ws->refID;
 }
 } // namespace
+
+std::vector<WorldEntity> GetMerchants()
+{
+    std::vector<WorldEntity> out;
+    const bool main = OnMainThread();
+    for (const auto& m : merchants::Rows()) {
+        TESForm* f = FormById(m.ref);
+        // Only a placed actor (ACHR 0x3B / ACRE 0x3C) has the reference layout.
+        if (!Readable(f, 0x40) || (f->typeID != 0x3B && f->typeID != 0x3C)) continue;
+        auto* r = reinterpret_cast<TESObjectREFR*>(f);
+        if (r->flags & 0x820) continue;                  // not there (yet) / deleted
+        if (IsKnownDead(m.ref) || (main && ActorDeadState(r) == 1)) continue;
+        const char* nm = BaseFormName(r->baseForm);
+        if (!nm || !*nm) continue;
+        WorldEntity e;
+        e.kind      = WorldEntity::Kind::Actor;
+        e.name      = GameStrToUtf8(nm);
+        e.form_id   = m.ref;
+        e.base_id   = m.base;
+        e.form_type = (uint8_t)f->typeID;
+        e.refr      = r;
+        e.position  = { r->posX, r->posY, r->posZ };
+        if (!(std::isfinite(e.position.x) && std::isfinite(e.position.y) &&
+              std::isfinite(e.position.z)))
+            e.position = { m.x, m.y, m.z };
+        const uint32_t sp = r->parentCell ? CellSpaceId(r->parentCell) : 0;
+        e.space     = sp ? sp : m.space;
+        e.merchant  = true;
+        e.services  = m.services;
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+namespace {
+// A quest by id, from the form table (any thread), or null.
+const UInt8* QuestForm(uint32_t id)
+{
+    TESForm* f = FormById(id);
+    if (!Readable(f, 0x64) || f->typeID != 0x47 || f->refID != id) return nullptr;   // kFormType_Quest
+    return reinterpret_cast<const UInt8*>(f);
+}
+}
+
+std::vector<WorldEntity> GetQuestGivers()
+{
+    std::vector<WorldEntity> out;
+    const bool main = OnMainThread();
+    std::unordered_map<uint32_t, size_t> at;        // ref -> index in out
+    for (const auto& g : questgivers::Rows()) {
+        const UInt8* q = QuestForm(g.quest);
+        const UInt8* dq = QuestForm(g.dialogue);
+        if (!q || !dq) continue;
+        // Got already (an objective shown, done or not) or finished (+0x3C
+        // bit 1): nothing to give. The line's own quest must run (bit 0).
+        if (QuestKnown(q) || (q[0x3C] & 0x02) || !QuestRunning(dq)) continue;
+        const char* qn = *reinterpret_cast<char* const*>(q + 0x34);   // fullName
+        if (!Readable(qn, 1) || !*qn) continue;
+        std::string quest = GameStrToUtf8(qn);
+        auto it = at.find(g.ref);
+        if (it != at.end()) {
+            auto& gives = out[it->second].gives;
+            if (std::find(gives.begin(), gives.end(), quest) == gives.end())
+                gives.push_back(std::move(quest));
+            continue;
+        }
+        TESForm* f = FormById(g.ref);
+        if (!Readable(f, 0x40) || (f->typeID != 0x3B && f->typeID != 0x3C)) continue;
+        auto* r = reinterpret_cast<TESObjectREFR*>(f);
+        if (r->flags & 0x820) continue;                  // not there (yet) / deleted
+        if (IsKnownDead(g.ref) || (main && ActorDeadState(r) == 1)) continue;
+        const char* nm = BaseFormName(r->baseForm);
+        if (!nm || !*nm) continue;
+        WorldEntity e;
+        e.kind      = WorldEntity::Kind::Actor;
+        e.name      = GameStrToUtf8(nm);
+        e.form_id   = g.ref;
+        e.base_id   = g.base;
+        e.form_type = (uint8_t)f->typeID;
+        e.refr      = r;
+        e.position  = { r->posX, r->posY, r->posZ };
+        if (!(std::isfinite(e.position.x) && std::isfinite(e.position.y) &&
+              std::isfinite(e.position.z)))
+            e.position = { g.x, g.y, g.z };
+        const uint32_t sp = r->parentCell ? CellSpaceId(r->parentCell) : 0;
+        e.space     = sp ? sp : g.space;
+        e.gives.push_back(std::move(quest));
+        at[g.ref] = out.size();
+        out.push_back(std::move(e));
+    }
+    // Into the log once per giver and quest (the scanner says only the name).
+    static std::mutex s_mx;
+    static std::unordered_set<uint64_t> s_logged;
+    std::lock_guard<std::mutex> lk(s_mx);
+    for (const auto& e : out)
+        for (const auto& q : e.gives) {
+            const uint64_t key = ((uint64_t)e.form_id << 32) ^ std::hash<std::string>()(q);
+            if (s_logged.size() < 512 && s_logged.insert(key).second)
+                F3A_INFO("Quest giver %08X '%s' has '%s'", (unsigned)e.form_id, e.name.c_str(),
+                         q.c_str());
+        }
+    return out;
+}
 
 uint32_t PlayerSpaceId()
 {
